@@ -199,7 +199,7 @@ export default function Questoes() {
     <div style={{ padding: 32, maxWidth: 1000, margin: "0 auto" }}>
       <h1 style={{ fontSize: 24, marginBottom: 6 }}>Banco de questões</h1>
       <p style={{ ...S.mutedText, marginBottom: 24 }}>
-        {totalCount} questão{totalCount === 1 ? "" : "ões"} encontrada{totalCount === 1 ? "" : "s"}
+        {totalCount} quest{totalCount === 1 ? "ão" : "ões"} encontrada{totalCount === 1 ? "" : "s"}
       </p>
 
       {/* Busca por texto */}
