@@ -7,7 +7,7 @@ import {
 import {
   Home, ClipboardList, PenTool, BarChart3, Clock, CheckCircle2, XCircle,
   RotateCcw, Copy, ChevronDown, Sparkles, Check, Flag, AlertTriangle,
-  Lightbulb, RefreshCw, BookOpen, CalendarDays,
+  Lightbulb, RefreshCw, BookOpen, CalendarDays, FileStack, MessageCircle,
 } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { useAuth } from "../contexts/AuthContext";
@@ -17,6 +17,8 @@ import LoadingScreen from "./LoadingScreen";
 import Questoes from "./Questoes";
 import RedacaoEditor from "./RedacaoEditor";
 import PlanoEstudos from "./PlanoEstudos";
+import ProvasOficiais from "./ProvasOficiais";
+import Chat from "./Chat";
 
 // ---------------------------------------------------------------------------
 // Seed data — 20 original high-difficulty practice questions
@@ -462,27 +464,35 @@ function TopNav({ screen, setScreen, onRedoOnboarding, locked, userEmail, onLogo
     { key: "simulado", label: "Simulado", icon: ClipboardList },
     { key: "redacao", label: "Redação", icon: PenTool },
     { key: "plano", label: "Plano", icon: CalendarDays },
+    { key: "provas", label: "Provas", icon: FileStack },
+    { key: "chat", label: "Bate-papo", icon: MessageCircle },
   ];
   return (
     <div style={{
       display: "flex", alignItems: "center", justifyContent: "space-between",
-      padding: "14px 24px", borderBottom: `1px solid ${C.border}`,
+      padding: "14px 16px", borderBottom: `1px solid ${C.border}`,
       background: C.card, position: "sticky", top: 0, zIndex: 10,
+      flexWrap: "wrap", rowGap: 8,
     }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
         <div style={{
-          width: 30, height: 30, borderRadius: 8, background: C.accent,
+          width: 30, height: 30, borderRadius: 8, background: "#f5f7fa",
           display: "flex", alignItems: "center", justifyContent: "center",
-          fontWeight: 800, color: "#0d1117", fontSize: 14,
-        }}>E</div>
+          padding: 4, boxSizing: "border-box", flexShrink: 0,
+        }}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/logo-icon.png" alt="EnemFlow" style={{ width: "100%", height: "100%", objectFit: "contain" }} />
+        </div>
         <span style={{ fontWeight: 700, fontSize: 16 }}>EnemFlow</span>
       </div>
-      <div style={{ display: "flex", gap: 4 }}>
+      <div style={{ display: "flex", gap: 4, flexWrap: "wrap", justifyContent: "center" }}>
         {items.map(({ key, label, icon: Icon }) => (
           <button
             key={key}
             disabled={locked}
             onClick={() => setScreen(key)}
+            className="topnav-btn"
+            title={label}
             style={{
               display: "flex", alignItems: "center", gap: 6,
               padding: "8px 14px", borderRadius: 9, border: "none",
@@ -491,15 +501,16 @@ function TopNav({ screen, setScreen, onRedoOnboarding, locked, userEmail, onLogo
               fontWeight: 600, fontSize: 14, cursor: locked ? "not-allowed" : "pointer",
             }}
           >
-            <Icon size={16} /> {label}
+            <Icon size={16} /> <span className="nav-label">{label}</span>
           </button>
         ))}
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        {userEmail && <span style={{ ...S.mutedText, fontSize: 13 }}>{userEmail}</span>}
+        {userEmail && <span className="hide-mobile" style={{ ...S.mutedText, fontSize: 13 }}>{userEmail}</span>}
         <button
           disabled={locked}
           onClick={onRedoOnboarding}
+          className="hide-mobile"
           style={{ ...S.btnGhost, padding: "7px 12px", fontSize: 13, opacity: locked ? 0.4 : 1 }}
         >
           Refazer diagnóstico
@@ -525,7 +536,7 @@ function Painel({ history, profile, goSimulado }) {
 
   if (!history.length) {
     return (
-      <div style={{ padding: 32, maxWidth: 1000, margin: "0 auto" }}>
+      <div className="page-pad" style={{ maxWidth: 1000, margin: "0 auto" }}>
         <h1 style={{ fontSize: 24, marginBottom: 6 }}>Bem-vindo(a) de volta</h1>
         <p style={S.mutedText}>
           Foco: {profile?.foco || "—"} · Meta: {profile?.meta || "—"}
@@ -576,7 +587,7 @@ function Painel({ history, profile, goSimulado }) {
   }));
 
   return (
-    <div style={{ padding: 32, maxWidth: 1000, margin: "0 auto" }}>
+    <div className="page-pad" style={{ maxWidth: 1000, margin: "0 auto" }}>
       <h1 style={{ fontSize: 24, marginBottom: 6 }}>Painel de desempenho</h1>
       <p style={{ ...S.mutedText, marginBottom: 20 }}>
         Foco: {profile?.foco || "—"} · Meta: {profile?.meta || "—"}
@@ -604,7 +615,7 @@ function Painel({ history, profile, goSimulado }) {
 
       {tab === "geral" && (
         <>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 16, marginBottom: 24 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 16, marginBottom: 24 }}>
             <MetricCard label="Média geral de acertos" value={`${mediaAcertos}%`} />
             <MetricCard label="Tempo médio por questão" value={`${tempoMedio}s`} />
             <MetricCard label="Total de simulados concluídos" value={totalSimulados} />
@@ -880,7 +891,7 @@ function Simulado({ onFinish }) {
   const urgent = timeLeft < 300;
 
   return (
-    <div style={{ display: "flex", height: "calc(100vh - 61px)" }}>
+    <div className="simulado-layout" style={{ display: "flex", height: "calc(100vh - 61px)" }}>
       {loadError && (
         <div style={{
           position: "absolute", top: 68, right: 20, background: C.card,
@@ -890,7 +901,7 @@ function Simulado({ onFinish }) {
           Não foi possível carregar do banco — usando questões locais de reserva.
         </div>
       )}
-      <div style={{
+      <div className="simulado-sidebar" style={{
         width: 220, borderRight: `1px solid ${C.border}`, padding: 16,
         overflowY: "auto", flexShrink: 0,
       }}>
@@ -917,7 +928,7 @@ function Simulado({ onFinish }) {
         </div>
       </div>
 
-      <div style={{ flex: 1, display: "flex", flexDirection: "column" }}>
+      <div className="simulado-content" style={{ flex: 1, display: "flex", flexDirection: "column" }}>
         <div style={{
           display: "flex", justifyContent: "space-between", alignItems: "center",
           padding: "14px 28px", borderBottom: `1px solid ${C.border}`,
@@ -1100,7 +1111,7 @@ function Redacao() {
 
   return (
     <div>
-      <div style={{ padding: "32px 32px 0", maxWidth: 900, margin: "0 auto" }}>
+      <div className="page-pad-top" style={{ maxWidth: 900, margin: "0 auto" }}>
         <h1 style={{ fontSize: 24, marginBottom: 20 }}>Módulo de redação</h1>
 
         <div style={{ display: "flex", gap: 8, marginBottom: 24 }}>
@@ -1128,7 +1139,7 @@ function Redacao() {
       {tab === "escrever" && <RedacaoEditor />}
 
       {tab === "historico" && (
-        <div style={{ padding: "0 32px 32px", maxWidth: 900, margin: "0 auto" }}>
+        <div className="page-pad-bottom" style={{ maxWidth: 900, margin: "0 auto" }}>
           <div style={{ marginBottom: 16, display: "flex", gap: 8, flexWrap: "wrap" }}>
             {years.map((y) => (
               <button
@@ -1180,7 +1191,7 @@ function Redacao() {
       )}
 
       {tab === "gerador" && (
-        <div style={{ padding: "0 32px 32px", maxWidth: 900, margin: "0 auto" }}>
+        <div className="page-pad-bottom" style={{ maxWidth: 900, margin: "0 auto" }}>
           <button
             onClick={gerarTemaIA}
             disabled={aiLoading}
@@ -1335,6 +1346,8 @@ export default function EnemFlowApp() {
       )}
       {screen === "redacao" && <Redacao />}
       {screen === "plano" && <PlanoEstudos />}
+      {screen === "provas" && <ProvasOficiais />}
+      {screen === "chat" && <Chat />}
     </div>
   );
 }

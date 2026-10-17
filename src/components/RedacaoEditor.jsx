@@ -111,7 +111,7 @@ export default function RedacaoEditor() {
 // ---------------------------------------------------------------------------
 function ListaRedacoes({ historico, loading, onNova, onAbrir }) {
   return (
-    <div style={{ padding: 32, maxWidth: 900, margin: "0 auto" }}>
+    <div className="page-pad" style={{ maxWidth: 900, margin: "0 auto" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 24 }}>
         <div>
           <h1 style={{ fontSize: 24, margin: 0 }}>Redações</h1>
@@ -221,7 +221,7 @@ function NovaRedacao({ temas, userId, onCriada, onCancelar }) {
   }
 
   return (
-    <div style={{ padding: 32, maxWidth: 640, margin: "0 auto" }}>
+    <div className="page-pad" style={{ maxWidth: 640, margin: "0 auto" }}>
       <button onClick={onCancelar} style={{ ...S.btnGhost, display: "flex", alignItems: "center", gap: 6, marginBottom: 20 }}>
         <ChevronLeft size={16} /> Voltar
       </button>
@@ -242,7 +242,7 @@ function NovaRedacao({ temas, userId, onCriada, onCancelar }) {
         </select>
 
         <p style={{ ...S.mutedText, fontWeight: 700, marginBottom: 8 }}>Cronômetro</p>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, marginBottom: 24 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(90px, 1fr))", gap: 8, marginBottom: 24 }}>
           {DURACOES.map((d) => (
             <button
               key={d.label}
@@ -373,7 +373,7 @@ function Editor({ redacao, onVoltar }) {
   }
 
   return (
-    <div style={{ maxWidth: 900, margin: "0 auto", padding: 32 }}>
+    <div className="page-pad" style={{ maxWidth: 900, margin: "0 auto" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
         <button onClick={onVoltar} style={{ ...S.btnGhost, display: "flex", alignItems: "center", gap: 6 }}>
           <ChevronLeft size={16} /> Voltar
@@ -461,7 +461,7 @@ function ResultadoCorrecao({ resultado }) {
         <div style={{ fontSize: 32, fontWeight: 800, color: C.accent }}>{resultado.nota_total}<span style={{ fontSize: 16, color: C.muted, fontWeight: 600 }}>/1000</span></div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 10, marginBottom: 24 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(70px, 1fr))", gap: 10, marginBottom: 24 }}>
         {competencias.map((nota, i) => (
           <div key={i} style={{ textAlign: "center", padding: 12, borderRadius: 10, background: C.bg, border: `1px solid ${C.border}` }}>
             <div style={{ fontSize: 20, fontWeight: 700, color: C.warn }}>{nota}</div>

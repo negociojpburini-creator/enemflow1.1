@@ -116,7 +116,7 @@ export default function PlanoEstudos() {
   const pctConcluido = totalItens > 0 ? Math.round((totalConcluidos / totalItens) * 100) : 0;
 
   return (
-    <div style={{ padding: 32, maxWidth: 1000, margin: "0 auto" }}>
+    <div className="page-pad" style={{ maxWidth: 1000, margin: "0 auto" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 20 }}>
         <div>
           <h1 style={{ fontSize: 24, margin: 0 }}>Plano de estudos</h1>
@@ -204,7 +204,7 @@ function useDesempenhoPorDisciplina(userId) {
 
 function GerarPlano({ userId, profile, onGerado }) {
   return (
-    <div style={{ padding: 32, maxWidth: 700, margin: "0 auto" }}>
+    <div className="page-pad" style={{ maxWidth: 700, margin: "0 auto" }}>
       <div style={{ ...S.card, textAlign: "center", padding: 40 }}>
         <Sparkles size={36} color={C.accent} style={{ marginBottom: 12 }} />
         <h2 style={{ margin: "0 0 8px" }}>Monte seu plano de estudos</h2>
@@ -312,7 +312,7 @@ function ConfiguradorDePlano({ userId, profile, onGerado }) {
       </div>
 
       <p style={{ ...S.mutedText, fontWeight: 700, marginBottom: 8 }}>Duração</p>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8, marginBottom: 20 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(100px, 1fr))", gap: 8, marginBottom: 20 }}>
         {[{ l: "1 semana", v: 1 }, { l: "2 semanas", v: 2 }, { l: "1 mês", v: 4 }].map((op) => (
           <button
             key={op.v}
@@ -415,8 +415,9 @@ function VisaoSemana({ itens, onToggle }) {
   }, []);
 
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 8 }}>
-      {dias.map((d) => {
+    <div className="scroll-x">
+      <div className="semana-grid" style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 8 }}>
+        {dias.map((d) => {
         const iso = toISODate(d);
         const doDia = itens.filter((i) => i.data === iso);
         const isHoje = iso === hojeISO();
@@ -455,6 +456,7 @@ function VisaoSemana({ itens, onToggle }) {
           </div>
         );
       })}
+      </div>
     </div>
   );
 }

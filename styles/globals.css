@@ -20,3 +20,82 @@ a {
 #__next {
   min-height: 100vh;
 }
+
+/* =============================================================================
+   Responsividade mobile
+   Como o app usa inline styles na maior parte dos componentes, essas classes
+   utilitárias cobrem os pontos que realmente quebram em telas pequenas
+   (padding fixo grande demais, menu que não cabe, layouts lado-a-lado).
+   ============================================================================= */
+
+/* Padding responsivo para os containers de página (era fixo em 32px) */
+.page-pad {
+  padding: 32px;
+}
+.page-pad-top {
+  padding: 32px 32px 0;
+}
+.page-pad-bottom {
+  padding: 0 32px 32px;
+}
+
+/* Faixa horizontal com scroll, usada onde uma grade fixa (ex.: semana de 7
+   dias) não pode simplesmente empilhar sem perder o sentido */
+.scroll-x {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (max-width: 640px) {
+  .page-pad {
+    padding: 16px;
+  }
+  .page-pad-top {
+    padding: 16px 16px 0;
+  }
+  .page-pad-bottom {
+    padding: 0 16px 16px;
+  }
+
+  /* Esconde texto de rótulos no menu superior, mantendo só os ícones */
+  .nav-label {
+    display: none;
+  }
+
+  /* Esconde elementos secundários (e-mail do usuário, textos longos de botão)
+     em telas estreitas, sem remover a funcionalidade */
+  .hide-mobile {
+    display: none !important;
+  }
+
+  /* Layout do simulado: sidebar de navegação + conteúdo principal, que era
+     sempre lado a lado, empilha verticalmente em telas pequenas */
+  .simulado-layout {
+    flex-direction: column !important;
+    height: auto !important;
+  }
+  .simulado-sidebar {
+    width: 100% !important;
+    max-height: 180px;
+    border-right: none !important;
+    border-bottom: 1px solid #30363d;
+  }
+  .simulado-content {
+    min-height: 60vh;
+  }
+
+  /* Grid de dias da semana (Plano de Estudos): mantém 7 colunas, mas some
+     lateralmente em vez de esmagar cada dia numa fatia ilegível */
+  .semana-grid {
+    grid-template-columns: repeat(7, minmax(80px, 1fr)) !important;
+    min-width: 640px;
+  }
+
+  .topnav-btn {
+    padding: 8px !important;
+  }
+
+  h1 {
+    font-size: 20px !important;
+  }
+}

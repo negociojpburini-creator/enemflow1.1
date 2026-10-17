@@ -1,554 +1,542 @@
-// src/components/Questoes.jsx
+// src/components/PlanoEstudos.jsx
 //
-// Módulo "Banco de Questões": lista paginada e filtrável de questões,
-// favoritos, histórico de respostas do usuário e, ao responder, feedback
-// completo (correta/errada, explicação passo a passo, por que cada
-// alternativa está certa/errada, competência ENEM relacionada e % de
-// acertos entre todos os usuários). Reutiliza o cliente Supabase, o
-// AuthContext e os tokens de tema já existentes — nada duplicado.
+// Módulo "Plano de Estudos": gera automaticamente um plano (diário/semanal/
+// mensal) a partir do onboarding + desempenho real (simulados + banco de
+// questões), e reorganiza sozinho os itens atrasados. A decisão de COMO
+// montar/reorganizar o plano vive em src/lib/planoEstudosEngine.js (funções
+// puras, testáveis) — este arquivo só cuida de buscar dados, chamar o motor
+// e renderizar. Reutiliza supabaseClient, AuthContext e os tokens de tema.
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import {
-  Search, Heart, CheckCircle2, XCircle, Lightbulb, Clock, ChevronLeft,
-  ChevronRight, X, Loader2, TrendingUp,
+  Calendar, CalendarDays, CalendarRange, RefreshCw, Sparkles, CheckCircle2,
+  Circle, BookOpen, PenTool, RotateCcw, Loader2, TrendingUp, Clock,
 } from "lucide-react";
 import { supabase } from "../lib/supabaseClient";
 import { useAuth } from "../contexts/AuthContext";
 import { C, S, DISCIPLINES, DISC_COLORS } from "../lib/theme";
+import {
+  DIAS_SEMANA_LABELS, sugerirDiasSemana, sugerirMetaQuestoesPorSessao,
+  ordenarDisciplinasPorDesempenho, gerarPlanoAutomatico, reorganizarItensAtrasados,
+} from "../lib/planoEstudosEngine";
 
-const PAGE_SIZE = 8;
+function toISODate(d) { return d.toISOString().slice(0, 10); }
+function hojeISO() { return toISODate(new Date()); }
 
-const STATUS_FILTERS = [
-  { key: "todas", label: "Todas" },
-  { key: "respondidas", label: "Respondidas" },
-  { key: "nao_respondidas", label: "Não respondidas" },
-  { key: "erradas", label: "Erradas" },
-  { key: "favoritas", label: "Favoritas" },
-];
+const TIPO_ICON = { questoes: BookOpen, redacao: PenTool, revisao: RotateCcw, simulado: Sparkles };
+const TIPO_LABEL = { questoes: "Questões", redacao: "Redação", revisao: "Revisão geral", simulado: "Simulado" };
 
-function badgeStyle(bg, color) {
-  return {
-    display: "inline-flex", alignItems: "center", gap: 4,
-    padding: "3px 8px", borderRadius: 999, fontSize: 11, fontWeight: 700,
-    background: bg, color,
-  };
-}
+export default function PlanoEstudos() {
+  const { user, profile } = useAuth();
+  const [plano, setPlano] = useState(null);
+  const [itens, setItens] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [reorganizando, setReorganizando] = useState(false);
+  const [view, setView] = useState("dia"); // 'dia' | 'semana' | 'mes'
+  const [diaSelecionado, setDiaSelecionado] = useState(hojeISO());
+  const [mesReferencia, setMesReferencia] = useState(() => { const d = new Date(); d.setDate(1); return d; });
 
-export default function Questoes() {
-  const { user } = useAuth();
+  const carregarPlanoAtivo = useCallback(async () => {
+    if (!user) return;
+    setLoading(true);
+    const { data: planoAtivo } = await supabase
+      .from("planos_estudo").select("*")
+      .eq("user_id", user.id).eq("ativo", true)
+      .order("criado_em", { ascending: false }).limit(1).maybeSingle();
 
-  // Filtros
-  const [disciplina, setDisciplina] = useState("Todas");
-  const [assunto, setAssunto] = useState("Todos");
-  const [dificuldade, setDificuldade] = useState("Todas");
-  const [ano, setAno] = useState("Todos");
-  const [banca, setBanca] = useState("Todas");
-  const [status, setStatus] = useState("todas");
-  const [busca, setBusca] = useState("");
-  const [buscaDebounced, setBuscaDebounced] = useState("");
-
-  // Opções dinâmicas (assunto depende da disciplina; ano/banca vêm do banco)
-  const [assuntosDisponiveis, setAssuntosDisponiveis] = useState([]);
-  const [anosDisponiveis, setAnosDisponiveis] = useState([]);
-  const [bancasDisponiveis, setBancasDisponiveis] = useState([]);
-
-  // Dados do usuário (respostas + favoritos), carregados uma vez e mantidos
-  // sincronizados — usados tanto para os filtros de status quanto para os
-  // selos exibidos em cada card da lista.
-  const [respostasMap, setRespostasMap] = useState({}); // { questao_id: { correta, alternativa_escolhida } }
-  const [favoritosSet, setFavoritosSet] = useState(new Set());
-
-  // Lista + paginação
-  const [questoes, setQuestoes] = useState([]);
-  const [totalCount, setTotalCount] = useState(0);
-  const [page, setPage] = useState(0);
-  const [loadingList, setLoadingList] = useState(true);
-  const [listError, setListError] = useState(null);
-
-  // Questão aberta em detalhe
-  const [aberta, setAberta] = useState(null);
-
-  // Debounce da busca por texto
-  useEffect(() => {
-    const t = setTimeout(() => setBuscaDebounced(busca.trim()), 400);
-    return () => clearTimeout(t);
-  }, [busca]);
-
-  // Carrega opções de filtro (assuntos por disciplina, anos, bancas) e os
-  // dados de resposta/favorito do usuário.
-  const carregarMetadados = useCallback(async () => {
-    const [assuntosRes, anosRes, bancasRes] = await Promise.all([
-      supabase.from("questoes").select("subcategoria").not("subcategoria", "is", null),
-      supabase.from("questoes").select("ano"),
-      supabase.from("questoes").select("vestibular_origem"),
-    ]);
-    const assuntosTodos = (assuntosRes.data || []).map((r) => r.subcategoria).filter(Boolean);
-    setAssuntosDisponiveis([...new Set(assuntosTodos)].sort());
-    setAnosDisponiveis([...new Set((anosRes.data || []).map((r) => r.ano))].sort((a, b) => b - a));
-    setBancasDisponiveis([...new Set((bancasRes.data || []).map((r) => r.vestibular_origem))].sort());
-
-    if (user) {
-      const [{ data: respostas }, { data: favs }] = await Promise.all([
-        supabase.from("respostas_usuario_questoes").select("questao_id, correta, alternativa_escolhida").eq("user_id", user.id),
-        supabase.from("favoritos").select("questao_id").eq("user_id", user.id),
-      ]);
-      const rMap = {};
-      (respostas || []).forEach((r) => { rMap[r.questao_id] = r; });
-      setRespostasMap(rMap);
-      setFavoritosSet(new Set((favs || []).map((f) => f.questao_id)));
+    if (!planoAtivo) {
+      setPlano(null);
+      setItens([]);
+      setLoading(false);
+      return;
     }
+    setPlano(planoAtivo);
+
+    const { data: itensDoPlano } = await supabase
+      .from("plano_estudo_itens").select("*")
+      .eq("plano_id", planoAtivo.id)
+      .order("data", { ascending: true });
+
+    setItens(itensDoPlano || []);
+    setLoading(false);
   }, [user]);
 
-  useEffect(() => { carregarMetadados(); }, [carregarMetadados]);
+  useEffect(() => { carregarPlanoAtivo(); }, [carregarPlanoAtivo]);
 
-  // Recalcula lista de assuntos disponíveis quando a disciplina filtrada muda
-  // (mantemos a lista completa carregada e filtramos client-side por
-  // simplicidade — o volume de questões é pequeno o suficiente pra isso).
-  const [assuntosPorDisciplina, setAssuntosPorDisciplina] = useState([]);
+  // Reorganização automática: roda sozinha assim que o plano carrega, se
+  // houver item atrasado (data passada e não concluído).
   useEffect(() => {
+    if (!plano || itens.length === 0) return;
+    const hoje = hojeISO();
+    const atrasados = itens.filter((i) => !i.concluido && i.data && i.data < hoje);
+    if (atrasados.length === 0) return;
+
     (async () => {
-      let q = supabase.from("questoes").select("subcategoria").not("subcategoria", "is", null);
-      if (disciplina !== "Todas") q = q.eq("disciplina", disciplina);
-      const { data } = await q;
-      setAssuntosPorDisciplina([...new Set((data || []).map((r) => r.subcategoria).filter(Boolean))].sort());
-    })();
-  }, [disciplina]);
-
-  // Busca a página atual de questões, aplicando todos os filtros no servidor
-  const carregarQuestoes = useCallback(async () => {
-    setLoadingList(true);
-    setListError(null);
-    try {
-      let query = supabase.from("questoes").select("*", { count: "exact" });
-
-      if (disciplina !== "Todas") query = query.eq("disciplina", disciplina);
-      if (assunto !== "Todos") query = query.eq("subcategoria", assunto);
-      if (dificuldade !== "Todas") query = query.eq("dificuldade", dificuldade);
-      if (ano !== "Todos") query = query.eq("ano", Number(ano));
-      if (banca !== "Todas") query = query.eq("vestibular_origem", banca);
-      if (buscaDebounced) query = query.ilike("enunciado", `%${buscaDebounced}%`);
-
-      // Filtros de status dependem dos dados do usuário já carregados
-      if (status === "favoritas") {
-        const ids = Array.from(favoritosSet);
-        if (ids.length === 0) { setQuestoes([]); setTotalCount(0); setLoadingList(false); return; }
-        query = query.in("id", ids);
-      } else if (status === "respondidas") {
-        const ids = Object.keys(respostasMap);
-        if (ids.length === 0) { setQuestoes([]); setTotalCount(0); setLoadingList(false); return; }
-        query = query.in("id", ids);
-      } else if (status === "erradas") {
-        const ids = Object.keys(respostasMap).filter((id) => !respostasMap[id].correta);
-        if (ids.length === 0) { setQuestoes([]); setTotalCount(0); setLoadingList(false); return; }
-        query = query.in("id", ids);
-      } else if (status === "nao_respondidas") {
-        const ids = Object.keys(respostasMap);
-        if (ids.length > 0) query = query.not("id", "in", `(${ids.join(",")})`);
-      }
-
-      query = query.order("criado_em", { ascending: true }).range(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE - 1);
-
-      const { data, error, count } = await query;
-      if (error) throw error;
-      setQuestoes(data || []);
-      setTotalCount(count || 0);
-    } catch (err) {
-      setListError(err.message || "Não foi possível carregar as questões.");
-    } finally {
-      setLoadingList(false);
-    }
-  }, [disciplina, assunto, dificuldade, ano, banca, buscaDebounced, status, page, favoritosSet, respostasMap]);
-
-  useEffect(() => { carregarQuestoes(); }, [carregarQuestoes]);
-
-  // Volta pra primeira página sempre que um filtro muda
-  useEffect(() => { setPage(0); }, [disciplina, assunto, dificuldade, ano, banca, buscaDebounced, status]);
-
-  async function toggleFavorito(questaoId) {
-    if (!user) return;
-    const jaFavorito = favoritosSet.has(questaoId);
-    // Atualização otimista
-    setFavoritosSet((prev) => {
-      const next = new Set(prev);
-      if (jaFavorito) next.delete(questaoId); else next.add(questaoId);
-      return next;
-    });
-    try {
-      if (jaFavorito) {
-        await supabase.from("favoritos").delete().eq("user_id", user.id).eq("questao_id", questaoId);
-      } else {
-        await supabase.from("favoritos").insert({ user_id: user.id, questao_id: questaoId });
-      }
-    } catch {
-      // reverte em caso de erro
-      setFavoritosSet((prev) => {
-        const next = new Set(prev);
-        if (jaFavorito) next.add(questaoId); else next.delete(questaoId);
-        return next;
+      setReorganizando(true);
+      const reorganizados = reorganizarItensAtrasados({
+        itensAtrasados: atrasados,
+        diasSemana: plano.dias_semana || [1, 2, 3, 4, 5],
+        hoje: new Date(),
       });
-    }
+      await Promise.all(reorganizados.map((item) =>
+        supabase.from("plano_estudo_itens")
+          .update({ data: item.data, data_original: item.data_original, reorganizado: true })
+          .eq("id", item.id)
+      ));
+      await supabase.from("planos_estudo").update({ ultima_reorganizacao: new Date().toISOString() }).eq("id", plano.id);
+      await carregarPlanoAtivo();
+      setReorganizando(false);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plano?.id, itens.length]);
+
+  async function toggleConcluido(item) {
+    const novoValor = !item.concluido;
+    setItens((prev) => prev.map((i) => i.id === item.id ? { ...i, concluido: novoValor } : i));
+    await supabase.from("plano_estudo_itens")
+      .update({ concluido: novoValor, concluido_em: novoValor ? new Date().toISOString() : null })
+      .eq("id", item.id);
   }
 
-  function onRespondida(questaoId, resultado) {
-    setRespostasMap((prev) => ({ ...prev, [questaoId]: resultado }));
+  if (loading) {
+    return (
+      <div style={{ display: "flex", justifyContent: "center", padding: 80 }}>
+        <Loader2 size={24} color={C.muted} style={{ animation: "spin 1s linear infinite" }} />
+        <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
+      </div>
+    );
   }
 
-  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+  if (!plano) {
+    return <GerarPlano userId={user?.id} profile={profile} onGerado={carregarPlanoAtivo} />;
+  }
+
+  const totalItens = itens.length;
+  const totalConcluidos = itens.filter((i) => i.concluido).length;
+  const pctConcluido = totalItens > 0 ? Math.round((totalConcluidos / totalItens) * 100) : 0;
 
   return (
-    <div style={{ padding: 32, maxWidth: 1000, margin: "0 auto" }}>
-      <h1 style={{ fontSize: 24, marginBottom: 6 }}>Banco de questões</h1>
-      <p style={{ ...S.mutedText, marginBottom: 24 }}>
-        {totalCount} quest{totalCount === 1 ? "ão" : "ões"} encontrada{totalCount === 1 ? "" : "s"}
-      </p>
-
-      {/* Busca por texto */}
-      <div style={{ position: "relative", marginBottom: 16 }}>
-        <Search size={16} color={C.muted} style={{ position: "absolute", left: 14, top: 12 }} />
-        <input
-          value={busca}
-          onChange={(e) => setBusca(e.target.value)}
-          placeholder="Buscar por palavra no enunciado..."
-          style={{
-            width: "100%", boxSizing: "border-box", padding: "10px 14px 10px 38px",
-            borderRadius: 10, border: `1px solid ${C.border}`, background: C.card,
-            color: C.text, fontSize: 14,
-          }}
-        />
+    <div className="page-pad" style={{ maxWidth: 1000, margin: "0 auto" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 20 }}>
+        <div>
+          <h1 style={{ fontSize: 24, margin: 0 }}>Plano de estudos</h1>
+          <p style={{ ...S.mutedText, margin: "4px 0 0" }}>
+            {totalConcluidos}/{totalItens} sessões concluídas ({pctConcluido}%)
+            {reorganizando && <span style={{ color: C.warn, marginLeft: 10 }}>· reorganizando itens atrasados...</span>}
+          </p>
+        </div>
+        <GerarNovoPlanoBotao userId={user?.id} profile={profile} onGerado={carregarPlanoAtivo} />
       </div>
 
-      {/* Filtros de status */}
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
-        {STATUS_FILTERS.map((f) => (
+      <div style={{ display: "flex", gap: 8, marginBottom: 24 }}>
+        {[
+          { key: "dia", label: "Hoje", icon: Calendar },
+          { key: "semana", label: "Semana", icon: CalendarDays },
+          { key: "mes", label: "Mês", icon: CalendarRange },
+        ].map((t) => (
           <button
-            key={f.key}
-            onClick={() => setStatus(f.key)}
+            key={t.key}
+            onClick={() => setView(t.key)}
             style={{
-              padding: "7px 14px", borderRadius: 999, fontSize: 13, cursor: "pointer",
-              border: `1px solid ${status === f.key ? C.accent : C.border}`,
-              background: status === f.key ? "rgba(88,166,255,0.12)" : "transparent",
-              color: status === f.key ? C.accent : C.muted, fontWeight: 600,
+              display: "flex", alignItems: "center", gap: 6,
+              padding: "9px 16px", borderRadius: 9, cursor: "pointer",
+              border: `1px solid ${view === t.key ? C.accent : C.border}`,
+              background: view === t.key ? "rgba(88,166,255,0.12)" : "transparent",
+              color: view === t.key ? C.accent : C.text, fontWeight: 600, fontSize: 14,
             }}
           >
-            {f.label}
+            <t.icon size={15} /> {t.label}
           </button>
         ))}
       </div>
 
-      {/* Filtros de conteúdo */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 8, marginBottom: 24 }}>
-        <FilterSelect label="Disciplina" value={disciplina} onChange={setDisciplina} options={["Todas", ...DISCIPLINES]} />
-        <FilterSelect label="Assunto" value={assunto} onChange={setAssunto} options={["Todos", ...assuntosPorDisciplina]} />
-        <FilterSelect label="Dificuldade" value={dificuldade} onChange={setDificuldade} options={["Todas", "Baixa", "Media", "Alta"]} />
-        <FilterSelect label="Ano" value={ano} onChange={setAno} options={["Todos", ...anosDisponiveis]} />
-        <FilterSelect label="Banca" value={banca} onChange={setBanca} options={["Todas", ...bancasDisponiveis]} />
-      </div>
-
-      {/* Lista */}
-      {loadingList ? (
-        <div style={{ display: "flex", justifyContent: "center", padding: 60 }}>
-          <Loader2 size={24} color={C.muted} style={{ animation: "spin 1s linear infinite" }} />
-        </div>
-      ) : listError ? (
-        <p style={{ color: C.danger }}>{listError}</p>
-      ) : questoes.length === 0 ? (
-        <div style={{ ...S.card, textAlign: "center", padding: 48 }}>
-          <p style={{ ...S.mutedText, margin: 0 }}>Nenhuma questão encontrada com esses filtros.</p>
-        </div>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          {questoes.map((q) => {
-            const resposta = respostasMap[q.id];
-            const favorita = favoritosSet.has(q.id);
-            return (
-              <div
-                key={q.id}
-                onClick={() => setAberta(q)}
-                style={{
-                  ...S.card, cursor: "pointer", display: "flex", gap: 16, alignItems: "flex-start",
-                  transition: "border-color .15s",
-                }}
-              >
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
-                    <span style={badgeStyle("rgba(88,166,255,0.14)", C.accent)}>{q.disciplina}</span>
-                    {q.subcategoria && <span style={badgeStyle("rgba(139,148,158,0.14)", C.muted)}>{q.subcategoria}</span>}
-                    <span style={badgeStyle("rgba(210,168,255,0.14)", C.warn)}>{q.dificuldade}</span>
-                    {resposta && (
-                      resposta.correta
-                        ? <span style={badgeStyle("rgba(52,208,88,0.14)", C.success)}><CheckCircle2 size={11} /> Acertou</span>
-                        : <span style={badgeStyle("rgba(248,81,73,0.14)", C.danger)}><XCircle size={11} /> Errou</span>
-                    )}
-                  </div>
-                  <p style={{
-                    margin: 0, fontSize: 14, lineHeight: 1.5, color: C.text,
-                    overflow: "hidden", textOverflow: "ellipsis", display: "-webkit-box",
-                    WebkitLineClamp: 2, WebkitBoxOrient: "vertical",
-                  }}>
-                    {q.enunciado}
-                  </p>
-                </div>
-                <button
-                  onClick={(e) => { e.stopPropagation(); toggleFavorito(q.id); }}
-                  style={{ background: "transparent", border: "none", cursor: "pointer", flexShrink: 0, padding: 4 }}
-                  title={favorita ? "Remover dos favoritos" : "Adicionar aos favoritos"}
-                >
-                  <Heart size={18} color={favorita ? C.danger : C.muted} fill={favorita ? C.danger : "none"} />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Paginação */}
-      {!loadingList && questoes.length > 0 && (
-        <div style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 16, marginTop: 20 }}>
-          <button
-            onClick={() => setPage((p) => Math.max(0, p - 1))}
-            disabled={page === 0}
-            style={{ ...S.btnGhost, padding: 8, opacity: page === 0 ? 0.4 : 1 }}
-          >
-            <ChevronLeft size={16} />
-          </button>
-          <span style={{ ...S.mutedText }}>Página {page + 1} de {totalPages}</span>
-          <button
-            onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
-            disabled={page >= totalPages - 1}
-            style={{ ...S.btnGhost, padding: 8, opacity: page >= totalPages - 1 ? 0.4 : 1 }}
-          >
-            <ChevronRight size={16} />
-          </button>
-        </div>
-      )}
-
-      {aberta && (
-        <QuestaoDetalhe
-          questao={aberta}
-          userId={user?.id}
-          respostaExistente={respostasMap[aberta.id]}
-          favorita={favoritosSet.has(aberta.id)}
-          onToggleFavorito={() => toggleFavorito(aberta.id)}
-          onRespondida={onRespondida}
-          onClose={() => setAberta(null)}
+      {view === "dia" && <VisaoDia itens={itens} data={hojeISO()} onToggle={toggleConcluido} />}
+      {view === "semana" && <VisaoSemana itens={itens} onToggle={toggleConcluido} />}
+      {view === "mes" && (
+        <VisaoMes
+          itens={itens} mesReferencia={mesReferencia} setMesReferencia={setMesReferencia}
+          diaSelecionado={diaSelecionado} setDiaSelecionado={setDiaSelecionado} onToggle={toggleConcluido}
         />
       )}
-
-      <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
     </div>
   );
 }
 
-function FilterSelect({ label, value, onChange, options }) {
+// ---------------------------------------------------------------------------
+// Geração do plano (primeira vez / novo plano)
+// ---------------------------------------------------------------------------
+function useDesempenhoPorDisciplina(userId) {
+  const [desempenho, setDesempenho] = useState(null);
+  useEffect(() => {
+    if (!userId) return;
+    (async () => {
+      const acumulado = {};
+      const soma = (disc, acertos, total) => {
+        if (!disc) return;
+        acumulado[disc] = acumulado[disc] || { acertos: 0, total: 0 };
+        acumulado[disc].acertos += acertos;
+        acumulado[disc].total += total;
+      };
+
+      const { data: simulados } = await supabase
+        .from("simulados_historico").select("por_disciplina").eq("user_id", userId);
+      (simulados || []).forEach((s) => {
+        Object.entries(s.por_disciplina || {}).forEach(([disc, v]) => {
+          soma(disc, v.acertos || 0, (v.acertos || 0) + (v.erros || 0));
+        });
+      });
+
+      const { data: respostas } = await supabase
+        .from("respostas_usuario_questoes").select("correta, questoes(disciplina)").eq("user_id", userId);
+      (respostas || []).forEach((r) => {
+        soma(r.questoes?.disciplina, r.correta ? 1 : 0, 1);
+      });
+
+      const resultado = {};
+      Object.entries(acumulado).forEach(([disc, v]) => {
+        resultado[disc] = { ...v, pct: v.total > 0 ? v.acertos / v.total : null };
+      });
+      setDesempenho(resultado);
+    })();
+  }, [userId]);
+  return desempenho;
+}
+
+function GerarPlano({ userId, profile, onGerado }) {
   return (
-    <select
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      title={label}
-      style={{
-        background: C.card, color: C.text, border: `1px solid ${C.border}`,
-        borderRadius: 8, padding: "8px 8px", fontSize: 12, minWidth: 0,
-      }}
-    >
-      {options.map((opt) => <option key={opt} value={opt}>{opt}</option>)}
-    </select>
+    <div className="page-pad" style={{ maxWidth: 700, margin: "0 auto" }}>
+      <div style={{ ...S.card, textAlign: "center", padding: 40 }}>
+        <Sparkles size={36} color={C.accent} style={{ marginBottom: 12 }} />
+        <h2 style={{ margin: "0 0 8px" }}>Monte seu plano de estudos</h2>
+        <p style={{ ...S.mutedText, marginBottom: 24 }}>
+          Vamos gerar um plano automático com base no seu diagnóstico e no seu desempenho real
+          (simulados e banco de questões), dando mais peso às disciplinas onde você mais precisa evoluir.
+        </p>
+        <ConfiguradorDePlano userId={userId} profile={profile} onGerado={onGerado} />
+      </div>
+    </div>
+  );
+}
+
+function GerarNovoPlanoBotao({ userId, profile, onGerado }) {
+  const [aberto, setAberto] = useState(false);
+  if (!aberto) {
+    return (
+      <button onClick={() => setAberto(true)} style={{ ...S.btnGhost, display: "flex", alignItems: "center", gap: 6 }}>
+        <RefreshCw size={14} /> Gerar novo plano
+      </button>
+    );
+  }
+  return (
+    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.65)", zIndex: 60, display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }} onClick={() => setAberto(false)}>
+      <div onClick={(e) => e.stopPropagation()} style={{ ...S.card, maxWidth: 480, width: "100%" }}>
+        <h3 style={{ marginTop: 0 }}>Gerar novo plano</h3>
+        <p style={{ ...S.mutedText, marginBottom: 20 }}>Isso substitui o plano atual por um novo, recalculado com seu desempenho mais recente.</p>
+        <ConfiguradorDePlano userId={userId} profile={profile} onGerado={() => { setAberto(false); onGerado(); }} />
+      </div>
+    </div>
+  );
+}
+
+function ConfiguradorDePlano({ userId, profile, onGerado }) {
+  const desempenho = useDesempenhoPorDisciplina(userId);
+  const [diasSemana, setDiasSemana] = useState(() => sugerirDiasSemana(profile?.tempo));
+  const [semanas, setSemanas] = useState(4);
+  const [gerando, setGerando] = useState(false);
+  const [erro, setErro] = useState(null);
+
+  function toggleDia(d) {
+    setDiasSemana((prev) => prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d].sort());
+  }
+
+  async function gerar() {
+    if (diasSemana.length === 0) { setErro("Escolha pelo menos um dia da semana."); return; }
+    setGerando(true);
+    setErro(null);
+    try {
+      const disciplinasOrdenadas = ordenarDisciplinasPorDesempenho(desempenho || {}, DISCIPLINES);
+      const metaQuestoesPorSessao = sugerirMetaQuestoesPorSessao(profile?.tempo);
+
+      // Desativa qualquer plano anterior ainda marcado como ativo
+      await supabase.from("planos_estudo").update({ ativo: false }).eq("user_id", userId).eq("ativo", true);
+
+      const dataInicio = new Date();
+      const dataFim = new Date(dataInicio); dataFim.setDate(dataFim.getDate() + semanas * 7);
+      const { data: novoPlano, error: planoError } = await supabase.from("planos_estudo").insert({
+        user_id: userId,
+        titulo: `Plano automático — ${semanas} semana${semanas > 1 ? "s" : ""}`,
+        descricao: `Gerado a partir do diagnóstico e desempenho em ${new Date().toLocaleDateString("pt-BR")}.`,
+        data_inicio: toISODate(dataInicio), data_fim: toISODate(dataFim),
+        ativo: true, disciplinas_foco: disciplinasOrdenadas.slice(0, 3),
+        dias_semana: diasSemana, horas_por_dia: profile?.tempo === "Mais de 4h" ? 4 : profile?.tempo === "2h a 4h" ? 3 : 1.5,
+        gerado_automaticamente: true,
+      }).select().single();
+      if (planoError) throw planoError;
+
+      const itensGerados = gerarPlanoAutomatico({ disciplinasOrdenadas, diasSemana, semanas, dataInicio, metaQuestoesPorSessao });
+      const linhas = itensGerados.map((item) => ({
+        plano_id: novoPlano.id, user_id: userId,
+        disciplina: item.disciplina, descricao: item.descricao, tipo: item.tipo,
+        prioridade: item.prioridade, meta_quantidade: item.meta_quantidade,
+        data: item.data, concluido: false,
+      }));
+      const { error: itensError } = await supabase.from("plano_estudo_itens").insert(linhas);
+      if (itensError) throw itensError;
+
+      onGerado();
+    } catch (err) {
+      setErro(err.message || "Não foi possível gerar o plano.");
+    } finally {
+      setGerando(false);
+    }
+  }
+
+  return (
+    <div style={{ textAlign: "left" }}>
+      <p style={{ ...S.mutedText, fontWeight: 700, marginBottom: 8 }}>Dias da semana</p>
+      <div style={{ display: "flex", gap: 6, marginBottom: 20, flexWrap: "wrap" }}>
+        {DIAS_SEMANA_LABELS.map((label, i) => (
+          <button
+            key={i}
+            onClick={() => toggleDia(i)}
+            style={{
+              width: 42, height: 42, borderRadius: 10, cursor: "pointer", fontSize: 12, fontWeight: 700,
+              border: `1.5px solid ${diasSemana.includes(i) ? C.accent : C.border}`,
+              background: diasSemana.includes(i) ? "rgba(88,166,255,0.12)" : "transparent",
+              color: diasSemana.includes(i) ? C.accent : C.muted,
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <p style={{ ...S.mutedText, fontWeight: 700, marginBottom: 8 }}>Duração</p>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(100px, 1fr))", gap: 8, marginBottom: 20 }}>
+        {[{ l: "1 semana", v: 1 }, { l: "2 semanas", v: 2 }, { l: "1 mês", v: 4 }].map((op) => (
+          <button
+            key={op.v}
+            onClick={() => setSemanas(op.v)}
+            style={{
+              padding: "10px 6px", borderRadius: 9, fontSize: 13, cursor: "pointer",
+              border: `1.5px solid ${semanas === op.v ? C.accent : C.border}`,
+              background: semanas === op.v ? "rgba(88,166,255,0.12)" : "transparent",
+              color: semanas === op.v ? C.accent : C.text, fontWeight: 600,
+            }}
+          >
+            {op.l}
+          </button>
+        ))}
+      </div>
+
+      {desempenho === null ? (
+        <p style={{ ...S.mutedText, marginBottom: 16 }}>Analisando seu desempenho...</p>
+      ) : (
+        <p style={{ ...S.mutedText, marginBottom: 16, display: "flex", alignItems: "center", gap: 6 }}>
+          <TrendingUp size={13} />
+          {Object.keys(desempenho).length > 0
+            ? "O plano vai priorizar as disciplinas onde você mais erra até agora."
+            : "Sem histórico ainda — o plano começa equilibrado entre todas as disciplinas."}
+        </p>
+      )}
+
+      {erro && <p style={{ color: C.danger, fontSize: 13, marginBottom: 14 }}>{erro}</p>}
+
+      <button disabled={gerando} onClick={gerar} style={{ ...S.btnPrimary(gerando), width: "100%" }}>
+        {gerando ? "Gerando..." : "Gerar plano automático"}
+      </button>
+    </div>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Modal de detalhe: responder + feedback completo
+// Linha de item (reutilizada nas 3 visões)
 // ---------------------------------------------------------------------------
-function QuestaoDetalhe({ questao, userId, respostaExistente, favorita, onToggleFavorito, onRespondida, onClose }) {
-  const [selecionada, setSelecionada] = useState(respostaExistente?.alternativa_escolhida || null);
-  const [enviando, setEnviando] = useState(false);
-  const [respondeuAgora, setRespondeuAgora] = useState(!!respostaExistente);
-  const [erro, setErro] = useState(null);
-  const [stats, setStats] = useState(null);
-  const startRef = React.useRef(Date.now());
+function ItemLinha({ item, onToggle, mostrarData }) {
+  const Icon = TIPO_ICON[item.tipo] || BookOpen;
+  const corDisciplina = item.disciplina ? (DISC_COLORS[item.disciplina] || C.muted) : C.warn;
+  return (
+    <div style={{
+      ...S.card, display: "flex", alignItems: "center", gap: 12, padding: 14,
+      opacity: item.concluido ? 0.6 : 1,
+    }}>
+      <button onClick={() => onToggle(item)} style={{ background: "transparent", border: "none", cursor: "pointer", flexShrink: 0 }}>
+        {item.concluido ? <CheckCircle2 size={20} color={C.success} /> : <Circle size={20} color={C.muted} />}
+      </button>
+      <div style={{ width: 30, height: 30, borderRadius: 8, background: `${corDisciplina}22`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+        <Icon size={15} color={corDisciplina} />
+      </div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <p style={{ margin: 0, fontSize: 14, fontWeight: 600, textDecoration: item.concluido ? "line-through" : "none" }}>
+          {item.disciplina || TIPO_LABEL[item.tipo]}
+        </p>
+        <p style={{ ...S.mutedText, margin: "2px 0 0", fontSize: 12 }}>
+          {item.descricao}{item.meta_quantidade ? ` · meta: ${item.meta_quantidade}` : ""}
+          {mostrarData && item.data ? ` · ${new Date(item.data + "T00:00:00").toLocaleDateString("pt-BR")}` : ""}
+          {item.reorganizado && <span style={{ color: C.warn }}> · reagendado</span>}
+        </p>
+      </div>
+    </div>
+  );
+}
 
-  useEffect(() => {
-    supabase.rpc("obter_estatisticas_questao", { p_questao_id: questao.id })
-      .then(({ data }) => { if (data && data[0]) setStats(data[0]); })
-      .catch(() => {});
-  }, [questao.id]);
-
-  async function enviarResposta() {
-    if (!selecionada || !userId) return;
-    setEnviando(true);
-    setErro(null);
-    const correta = selecionada === questao.resposta_correta;
-    const tempoGasto = Math.round((Date.now() - startRef.current) / 1000);
-    try {
-      const { error } = await supabase.from("respostas_usuario_questoes").upsert(
-        { user_id: userId, questao_id: questao.id, alternativa_escolhida: selecionada, correta, tempo_gasto_segundos: tempoGasto },
-        { onConflict: "user_id,questao_id" }
-      );
-      if (error) throw error;
-      onRespondida(questao.id, { correta, alternativa_escolhida: selecionada });
-      setRespondeuAgora(true);
-      // Atualiza a estatística global exibida
-      supabase.rpc("obter_estatisticas_questao", { p_questao_id: questao.id })
-        .then(({ data }) => { if (data && data[0]) setStats(data[0]); })
-        .catch(() => {});
-    } catch (err) {
-      setErro(err.message || "Não foi possível salvar sua resposta.");
-    } finally {
-      setEnviando(false);
-    }
+// ---------------------------------------------------------------------------
+// Visão diária
+// ---------------------------------------------------------------------------
+function VisaoDia({ itens, data, onToggle }) {
+  const doDia = itens.filter((i) => i.data === data);
+  if (doDia.length === 0) {
+    return (
+      <div style={{ ...S.card, textAlign: "center", padding: 40 }}>
+        <Clock size={28} color={C.muted} style={{ marginBottom: 10 }} />
+        <p style={{ ...S.mutedText, margin: 0 }}>Nenhuma sessão de estudo para hoje. Aproveite para revisar algo por conta própria!</p>
+      </div>
+    );
   }
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      {doDia.map((item) => <ItemLinha key={item.id} item={item} onToggle={onToggle} />)}
+    </div>
+  );
+}
 
-  const alternativas = { A: questao.alternativa_a, B: questao.alternativa_b, C: questao.alternativa_c, D: questao.alternativa_d, E: questao.alternativa_e };
-  const explicacoesAlt = questao.explicacao_alternativas || {};
-  const acertou = selecionada === questao.resposta_correta;
+// ---------------------------------------------------------------------------
+// Visão semanal
+// ---------------------------------------------------------------------------
+function VisaoSemana({ itens, onToggle }) {
+  const dias = useMemo(() => {
+    const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
+    const inicioSemana = new Date(hoje);
+    inicioSemana.setDate(hoje.getDate() - hoje.getDay()); // domingo desta semana
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(inicioSemana); d.setDate(inicioSemana.getDate() + i);
+      return d;
+    });
+  }, []);
 
   return (
-    <div
-      onClick={onClose}
-      style={{
-        position: "fixed", inset: 0, background: "rgba(0,0,0,0.65)", zIndex: 60,
-        display: "flex", alignItems: "flex-start", justifyContent: "center",
-        overflowY: "auto", padding: "40px 20px",
-      }}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        style={{ ...S.card, maxWidth: 680, width: "100%", position: "relative" }}
-      >
-        <button
-          onClick={onClose}
-          style={{ position: "absolute", top: 16, right: 16, background: "transparent", border: "none", cursor: "pointer" }}
-        >
-          <X size={20} color={C.muted} />
-        </button>
-
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 14, paddingRight: 30 }}>
-          <span style={badgeStyle("rgba(88,166,255,0.14)", C.accent)}>{questao.disciplina}</span>
-          {questao.subcategoria && <span style={badgeStyle("rgba(139,148,158,0.14)", C.muted)}>{questao.subcategoria}</span>}
-          <span style={badgeStyle("rgba(210,168,255,0.14)", C.warn)}>{questao.dificuldade}</span>
-          <span style={badgeStyle("rgba(139,148,158,0.14)", C.muted)}>{questao.vestibular_origem} {questao.ano}</span>
-        </div>
-
-        <p style={{ fontSize: 16, lineHeight: 1.6, marginBottom: 20 }}>{questao.enunciado}</p>
-
-        <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 20 }}>
-          {Object.entries(alternativas).map(([letra, texto]) => {
-            const isSelected = selecionada === letra;
-            const isCorrect = letra === questao.resposta_correta;
-            let border = C.border, bg = "transparent";
-            if (respondeuAgora) {
-              if (isCorrect) { border = C.success; bg = "rgba(52,208,88,0.1)"; }
-              else if (isSelected && !isCorrect) { border = C.danger; bg = "rgba(248,81,73,0.1)"; }
-            } else if (isSelected) {
-              border = C.accent; bg = "rgba(88,166,255,0.1)";
-            }
-            return (
-              <button
-                key={letra}
-                disabled={respondeuAgora}
-                onClick={() => setSelecionada(letra)}
-                style={{
-                  display: "flex", gap: 12, alignItems: "flex-start", textAlign: "left",
-                  padding: "12px 14px", borderRadius: 10, cursor: respondeuAgora ? "default" : "pointer",
-                  border: `1.5px solid ${border}`, background: bg, color: C.text, fontSize: 14,
-                }}
-              >
-                <span style={{
-                  width: 22, height: 22, borderRadius: "50%", flexShrink: 0,
-                  border: `1.5px solid ${border}`, display: "flex", alignItems: "center", justifyContent: "center",
-                  fontSize: 11, fontWeight: 700,
-                }}>{letra}</span>
-                <span style={{ flex: 1 }}>{texto}</span>
-                {respondeuAgora && isCorrect && <CheckCircle2 size={16} color={C.success} />}
-                {respondeuAgora && isSelected && !isCorrect && <XCircle size={16} color={C.danger} />}
-              </button>
-            );
-          })}
-        </div>
-
-        {erro && <p style={{ color: C.danger, fontSize: 13, marginBottom: 12 }}>{erro}</p>}
-
-        {!respondeuAgora ? (
-          <button
-            disabled={!selecionada || enviando}
-            onClick={enviarResposta}
-            style={S.btnPrimary(!selecionada || enviando)}
-          >
-            {enviando ? "Enviando..." : "Responder"}
-          </button>
-        ) : (
-          <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 18, marginTop: 4 }}>
-            <div style={{
-              display: "flex", alignItems: "center", gap: 8, marginBottom: 14,
-              color: acertou ? C.success : C.danger, fontWeight: 700, fontSize: 15,
+    <div className="scroll-x">
+      <div className="semana-grid" style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 8 }}>
+        {dias.map((d) => {
+        const iso = toISODate(d);
+        const doDia = itens.filter((i) => i.data === iso);
+        const isHoje = iso === hojeISO();
+        return (
+          <div key={iso} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <p style={{
+              ...S.mutedText, textAlign: "center", fontWeight: 700, margin: 0, fontSize: 12,
+              color: isHoje ? C.accent : C.muted,
             }}>
-              {acertou ? <CheckCircle2 size={18} /> : <XCircle size={18} />}
-              {acertou ? "Você acertou!" : "Você errou."} A alternativa correta é a {questao.resposta_correta}.
-            </div>
-
-            {questao.explicacao && (
-              <div style={{ marginBottom: 14 }}>
-                <p style={{ ...S.mutedText, fontWeight: 700, marginBottom: 4 }}>Explicação</p>
-                <p style={{ fontSize: 14, lineHeight: 1.6, margin: 0 }}>{questao.explicacao}</p>
+              {DIAS_SEMANA_LABELS[d.getDay()]} {d.getDate()}
+            </p>
+            {doDia.length === 0 ? (
+              <div style={{ ...S.card, padding: 8, textAlign: "center" }}>
+                <span style={{ fontSize: 11, color: C.muted }}>—</span>
               </div>
-            )}
-
-            {Object.keys(explicacoesAlt).length > 0 && (
-              <div style={{ marginBottom: 14 }}>
-                <p style={{ ...S.mutedText, fontWeight: 700, marginBottom: 6 }}>Por que cada alternativa está certa ou errada</p>
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  {Object.entries(explicacoesAlt).map(([letra, texto]) => (
-                    <p key={letra} style={{ fontSize: 13, lineHeight: 1.5, margin: 0, color: letra === questao.resposta_correta ? C.success : C.muted }}>
-                      <strong>{letra}:</strong> {texto}
-                    </p>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {questao.dicas && (
-              <div style={{
-                display: "flex", gap: 8, alignItems: "flex-start", padding: 12, borderRadius: 8,
-                background: "rgba(210,168,255,0.08)", marginBottom: 14,
-              }}>
-                <Lightbulb size={16} color={C.warn} style={{ flexShrink: 0, marginTop: 1 }} />
-                <p style={{ fontSize: 13, lineHeight: 1.5, margin: 0 }}>{questao.dicas}</p>
-              </div>
-            )}
-
-            {questao.competencias_avaliadas?.length > 0 && (
-              <div style={{ marginBottom: 14 }}>
-                <p style={{ ...S.mutedText, fontWeight: 700, marginBottom: 6 }}>Competências ENEM relacionadas</p>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  {questao.competencias_avaliadas.map((c, i) => (
-                    <span key={i} style={badgeStyle("rgba(88,166,255,0.1)", C.accent)}>{c}</span>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div style={{ display: "flex", gap: 20, paddingTop: 10, borderTop: `1px solid ${C.border}` }}>
-              {stats && (
-                <div style={{ display: "flex", alignItems: "center", gap: 6, ...S.mutedText }}>
-                  <TrendingUp size={14} />
-                  {stats.percentual_acertos}% de acerto ({stats.total_respostas} resposta{stats.total_respostas === 1 ? "" : "s"})
-                </div>
-              )}
-              {questao.tempo_medio_segundos && (
-                <div style={{ display: "flex", alignItems: "center", gap: 6, ...S.mutedText }}>
-                  <Clock size={14} /> ~{questao.tempo_medio_segundos}s em média
-                </div>
-              )}
-              <button
-                onClick={onToggleFavorito}
-                style={{ display: "flex", alignItems: "center", gap: 6, background: "transparent", border: "none", cursor: "pointer", ...S.mutedText, marginLeft: "auto" }}
-              >
-                <Heart size={14} color={favorita ? C.danger : C.muted} fill={favorita ? C.danger : "none"} />
-                {favorita ? "Favoritada" : "Favoritar"}
-              </button>
-            </div>
+            ) : doDia.map((item) => {
+              const Icon = TIPO_ICON[item.tipo] || BookOpen;
+              const cor = item.disciplina ? (DISC_COLORS[item.disciplina] || C.muted) : C.warn;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => onToggle(item)}
+                  title={item.descricao}
+                  style={{
+                    ...S.card, padding: 8, cursor: "pointer", textAlign: "left",
+                    opacity: item.concluido ? 0.5 : 1, border: `1px solid ${item.concluido ? C.border : cor}44`,
+                  }}
+                >
+                  <Icon size={12} color={cor} />
+                  <p style={{ margin: "4px 0 0", fontSize: 10, fontWeight: 700, textDecoration: item.concluido ? "line-through" : "none" }}>
+                    {(item.disciplina || TIPO_LABEL[item.tipo]).slice(0, 12)}
+                  </p>
+                </button>
+              );
+            })}
           </div>
-        )}
+        );
+      })}
       </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Visão mensal
+// ---------------------------------------------------------------------------
+function VisaoMes({ itens, mesReferencia, setMesReferencia, diaSelecionado, setDiaSelecionado, onToggle }) {
+  const celulas = useMemo(() => {
+    const ano = mesReferencia.getFullYear(), mes = mesReferencia.getMonth();
+    const primeiroDia = new Date(ano, mes, 1);
+    const inicioGrade = new Date(primeiroDia);
+    inicioGrade.setDate(primeiroDia.getDate() - primeiroDia.getDay());
+    return Array.from({ length: 42 }, (_, i) => {
+      const d = new Date(inicioGrade); d.setDate(inicioGrade.getDate() + i);
+      return d;
+    });
+  }, [mesReferencia]);
+
+  function mudarMes(delta) {
+    const novo = new Date(mesReferencia); novo.setMonth(novo.getMonth() + delta);
+    setMesReferencia(novo);
+  }
+
+  const doDiaSelecionado = itens.filter((i) => i.data === diaSelecionado);
+
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+        <button onClick={() => mudarMes(-1)} style={S.btnGhost}>‹</button>
+        <p style={{ fontWeight: 700, margin: 0 }}>
+          {mesReferencia.toLocaleDateString("pt-BR", { month: "long", year: "numeric" })}
+        </p>
+        <button onClick={() => mudarMes(1)} style={S.btnGhost}>›</button>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 6, marginBottom: 24 }}>
+        {DIAS_SEMANA_LABELS.map((l) => (
+          <p key={l} style={{ ...S.mutedText, textAlign: "center", fontSize: 11, margin: "0 0 4px" }}>{l}</p>
+        ))}
+        {celulas.map((d, i) => {
+          const iso = toISODate(d);
+          const doMesAtual = d.getMonth() === mesReferencia.getMonth();
+          const doDia = itens.filter((it) => it.data === iso);
+          const concluidos = doDia.filter((it) => it.concluido).length;
+          const temAtraso = doDia.some((it) => !it.concluido && iso < hojeISO());
+          let corPonto = null;
+          if (doDia.length > 0) {
+            corPonto = temAtraso ? C.danger : concluidos === doDia.length ? C.success : C.accent;
+          }
+          return (
+            <button
+              key={i}
+              onClick={() => setDiaSelecionado(iso)}
+              style={{
+                aspectRatio: "1", borderRadius: 8, cursor: "pointer",
+                border: `1px solid ${diaSelecionado === iso ? C.accent : C.border}`,
+                background: iso === hojeISO() ? "rgba(88,166,255,0.08)" : "transparent",
+                opacity: doMesAtual ? 1 : 0.3,
+                display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 3,
+                color: C.text, fontSize: 12,
+              }}
+            >
+              {d.getDate()}
+              {corPonto && <span style={{ width: 5, height: 5, borderRadius: "50%", background: corPonto }} />}
+            </button>
+          );
+        })}
+      </div>
+
+      <p style={{ ...S.mutedText, fontWeight: 700, marginBottom: 10 }}>
+        {new Date(diaSelecionado + "T00:00:00").toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "long" })}
+      </p>
+      {doDiaSelecionado.length === 0 ? (
+        <p style={{ ...S.mutedText }}>Nenhuma sessão nesse dia.</p>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {doDiaSelecionado.map((item) => <ItemLinha key={item.id} item={item} onToggle={onToggle} />)}
+        </div>
+      )}
     </div>
   );
 }
